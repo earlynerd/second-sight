@@ -645,9 +645,12 @@ def build_initramfs(
         template = template.replace(tok, val)
 
     script = template.encode("ascii")
-    if script.count(b".g3-android-35808") != 4:
-        raise ValueError("Expected four .g3-android-35808 subtree references in bootstrap template")
-    script = script.replace(b".g3-android-35808", profile.subtree_name.encode("ascii"))
+    template_subtree = b".g3-android-BUILD"
+    if len(profile.subtree_name.encode("ascii")) != len(template_subtree):
+        raise ValueError("Profile subtree name length differs from bootstrap template slot")
+    if script.count(template_subtree) != 4:
+        raise ValueError("Expected four .g3-android-BUILD subtree references in bootstrap template")
+    script = script.replace(template_subtree, profile.subtree_name.encode("ascii"))
     script = _replace_once(script, b"androidboot.init_rc=/init.rc", f"androidboot.init_rc=/{PROFILE_NAME}".encode("ascii"))
     if script.count(b"$root/init.rc") != 2:
         raise ValueError("Expected two $root/init.rc references in bootstrap template")

@@ -1,5 +1,5 @@
 /* MIT License — Clean-room temporary passthrough GPS HAL proxy for one-shot
- * pre-free kernel .init capture on bone-stock Goggles 3 build 35808.
+ * pre-free kernel .init capture on bone-stock Goggles 3 supported retail builds.
  *
  * Contract:
  *   - Built freestanding (-nostdlib -shared -fPIC -fvisibility=hidden).

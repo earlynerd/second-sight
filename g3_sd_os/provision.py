@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
-from .constants import STOCK_INIT_BIN_SHA256, STOCK_VENDOR_UUID, profile_for_release
+from .constants import STOCK_INIT_BIN_SHA256, STOCK_VENDOR_UUID, profile_for_release, render_profile_script
 from .extract import adb_checked, adb_cmd, adb_shell_text, verify_stock_session
 from .zig_tools import compile_static_aarch64
 
@@ -17,9 +17,9 @@ C_DIR = Path(__file__).with_name("c")
 SCRIPTS_DIR = Path(__file__).with_name("scripts")
 
 
-def detect_sd_card(adb: str = "adb", serial: str | None = None) -> dict:
+def detect_sd_card(adb: str = "adb", serial: str | None = None, transport: str | int | None = None) -> dict:
     """Inspect the removable SD card inserted in the goggles and report G3ROOT/G3VENDOR/G3VIDEO."""
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     verify_stock_session(base, require_permissive=False)
     out = adb_shell_text(
         base,
@@ -64,6 +64,7 @@ def format_sd_card(
     yes: bool = False,
     adb: str = "adb",
     serial: str | None = None,
+    transport: str | int | None = None,
 ) -> dict:
     """Partition and format a removable SD card inside the goggles (strictly SD host only, never eMMC)."""
     if root_gib < 4:
@@ -73,7 +74,7 @@ def format_sd_card(
     if root_uuid:
         root_uuid = str(UUID(root_uuid))
 
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     verify_stock_session(base, require_permissive=True)
 
     # Identify the removable SD card strictly via the external SD controller (f9304000.dwsd0)
@@ -172,7 +173,7 @@ def format_sd_card(
         timeout=180,
     )
     print(out)
-    return detect_sd_card(adb=adb, serial=serial)
+    return detect_sd_card(adb=adb, serial=serial, transport=transport)
 
 
 def provision_sd_card(
@@ -181,6 +182,7 @@ def provision_sd_card(
     zig: Path,
     adb: str = "adb",
     serial: str | None = None,
+    transport: str | int | None = None,
 ) -> None:
     """Clone stock /system, /vendor, /init, /cali, /factory_data onto G3ROOT & G3VENDOR and install SD configs."""
     manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -191,7 +193,7 @@ def provision_sd_card(
     rc_path = sd["rc_path"]
     subtree_name = profile.subtree_name
 
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     session = verify_stock_session(base, require_permissive=True)
     if session["profile"] != profile:
         raise RuntimeError(
@@ -200,7 +202,7 @@ def provision_sd_card(
         )
 
     # Check card has G3ROOT with the exact UUID this bundle was built for
-    card = detect_sd_card(adb=adb, serial=serial)
+    card = detect_sd_card(adb=adb, serial=serial, transport=transport)
     if "G3ROOT" not in card or card["G3ROOT"]["uuid"].lower() != root_uuid.lower():
         raise RuntimeError(
             f"G3ROOT partition with UUID {root_uuid} not found on SD card (detected: {card}). "
@@ -223,7 +225,7 @@ def provision_sd_card(
         timeout=30,
     )
 
-    # 1. Stage /.g3-android-35808 on G3ROOT from running stock mounts (if not already present)
+    # 1. Stage the build-specific /.g3-android-<build> subtree on G3ROOT from running stock mounts (if not already present)
     with TemporaryDirectory() as tmp:
         xattr_bin = Path(tmp) / "copy_xattrs"
         compile_static_aarch64(zig, C_DIR / "stage_sd_android_xattrs.c", xattr_bin)
@@ -231,9 +233,8 @@ def provision_sd_card(
         adb_checked(base, "push", str(xattr_bin), "/dev/g3-android-xattrs/copy", timeout=30)
         adb_shell_text(base, "chmod 0700 /dev/g3-android-xattrs/copy")
 
-        stage_sh = (SCRIPTS_DIR / "stage_sd_android.sh").read_bytes().replace(b"\r\n", b"\n")
         stage_local = Path(tmp) / "stage_sd_android.sh"
-        stage_local.write_bytes(stage_sh)
+        stage_local.write_bytes(render_profile_script("stage_sd_android.sh", profile))
         adb_checked(base, "push", str(stage_local), "/dev/g3-android-xattrs/stage.sh", timeout=20)
 
     print("Cloning stock /system, /vendor, /init onto G3ROOT (preserving hashes, labels, and xattrs) ...")
@@ -329,14 +330,20 @@ def provision_sd_card(
     print(deploy_out)
 
 
-def install_launcher(launcher_dir: Path, *, adb: str = "adb", serial: str | None = None) -> None:
-    """Install the built Natartos SD-boot launcher into /vendor/natartos/ on stock build 35808."""
+def install_launcher(
+    launcher_dir: Path,
+    *,
+    adb: str = "adb",
+    serial: str | None = None,
+    transport: str | int | None = None,
+) -> None:
+    """Install the built Natartos SD-boot launcher into /vendor/natartos/ on a supported stock build."""
     stage_dir = launcher_dir / "vendor-stage"
     mod_so = launcher_dir / "mods" / "mod_sd_boot.so"
     if not (stage_dir / "payload.sha256").is_file() or not mod_so.is_file():
         raise FileNotFoundError(f"Incomplete launcher package at {launcher_dir}")
 
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     session = verify_stock_session(base, require_permissive=True)
     stock_build = session["profile"].build_incremental
 

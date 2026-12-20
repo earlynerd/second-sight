@@ -1,5 +1,5 @@
 /* MIT License — Clean-room Stage-1 GPS HAL passthrough proxy for Goggles 3
- * build 35808 card-present SD OS auto-boot (with Back-button cancel).
+ * card-present SD OS auto-boot for supported retail builds (with Back-button cancel).
  *
  * Contract:
  *   - Built freestanding (-nostdlib -shared -fPIC -fvisibility=hidden).

@@ -9,7 +9,7 @@ Clean-room SD card operating system builder for the **DJI Goggles 3** (retail fi
 > - **Use on your own hardware only, entirely at your own risk.** This software is provided **as-is, without warranty of any kind** (see [LICENSE](LICENSE)). Modifying your goggles may void your warranty or violate manufacturer terms of service.
 > - **Do not update past `01.00.1600` (build `38460`).** Newer DJI firmware releases are unsupported and may block ADB access; all commands fail-closed on any build other than `35808` (`01.00.1500`) or `38460` (`01.00.1600`).
 > - Second Sight does **not** bypass Secure Boot, firmware signing, flight-safety checks, NFZ restrictions, or RF regulatory limits.
-> - **Experimental status:** Bench-tested on **Windows** against retail builds `35808` (`01.00.1500`) and `38460` (`01.00.1600`). Linux passive USB probing is implemented (community testing welcome); macOS falls back to running Toolya directly. Always keep battery >= 25% and any aircraft powered off during setup and capture reboots.
+> - **Experimental status:** Bench-tested against retail builds `35808` (`01.00.1500`) and `38460` (`01.00.1600`), including Linux live extraction, pre-free `.init` capture, offline 38460 bundle validation against verified stock artifacts, and full 38460 SD-card provisioning/boot (see [Verification status](#verification-status)). Linux passive USB probing is implemented (community testing welcome); macOS falls back to running Toolya directly. Always keep battery >= 25% and any aircraft powered off during setup and capture reboots.
 
 ## What this builds
 
@@ -20,13 +20,24 @@ A self-contained base SD card OS that boots via `kexec` automatically whenever y
 - Unauthenticated root ADB (`G3SDADB`) over USB for your own mods and development.
 - Pre-`kexec` hardware quiescing (camera `VISUB`/`MCTF`, wireless mic DMA, SDR UART DMA, display VOPs, and `f5f0f000.ddr_trace` / `sys_perf_log` DMA), clean read-only ext4 root remount on shutdown/reboot, and internal eMMC write guards.
 
+## Verification status
+
+Validated live on G3 `e3t_zv902` build `38460` (`01.00.1600`) on 2026-12-20 (proprietary stock inputs kept local, not committed):
+
+- **Stock extraction and capture-init:** 30,068,736-byte warm kernel and kallsyms extracted, stock file pins verified, and the one-shot 576 KiB pre-free `.init` capture completed (`.init.text` matched the 38460 profile). The first attempt hit `EBUSY` on `mount -o remount,ro /vendor` because `dji_sys` held a writable private mapping of `/vendor/lib64/libnavcore.so`; the `dji_sys` stop/restart remount fix in this branch made the capture and restore succeed. `/vendor` was restored byte-exact, remounted `ro`, and SELinux returned to Enforcing.
+- **Kernel reconstruction and offline bundle:** `build_kernel_image` passed all 11 patch/instruction witnesses and zero-pad guards against the real 38460 warm kernel + `.init` capture; the offline 38460 SD OS bundle built with Zig 0.15.2 (`Image`, `retail-ram.dtb`, `rootfs.cpio.gz`, `sdsvc.x` with `interconnect_service` and without `dji_upgrade`/`dji_sec`/`dji_amt`; manifest hashes matched).
+- **SD-card provisioning:** the existing SD-card content was backed up first; `format-sd` created `NATARTOS` 64 MiB FAT32, `G3ROOT` 6 GiB ext4, `G3VIDEO` exFAT remainder and `G3VENDOR` 512 MiB ext4 with the stock vendor UUID; `provision-sd` cloned stock `/system`, `/vendor`, `/init`, `/cali` and `/factory_data`; `install-autoboot` installed the card-present autoboot (GPS passthrough proxy + `/vendor/g3_sd_boot` + `/data/g3_sd_boot`).
+- **Live SD OS boot:** after reboot the G3 booted the SD OS as ADB serial `G3SDADB`, USB product `e3t_zv902`, root `u:r:su:s0`, SELinux Permissive, kernel `5.4.123-rt59-g4d0cc6697013-ab38460`, cmdline `rdinit=/init ... androidboot.init_rc=/sdsvc.x`. `/` mounted from `G3ROOT` (`ro`), `/data` was `rw`, `/vendor` from `G3VENDOR` (`ro`), `/mnt/media_rw/emulated` from `G3VIDEO` (~52 GiB), and the internal eMMC was disabled/absent. Stock services were running: `dji_sys`, `dji_glasses`, `dji_media_server`, camera, DSP, `interconnect_service` and `dji_sdrs_agent`.
+- **Automated tests:** `python3 -m pytest -q` -> **13 passed** (including profile/template/ADB transport selection and clean-room checks).
+
 ## Prerequisites
 
 1. **DJI Goggles 3 on retail build `35808` (`01.00.1500`) or `38460` (`01.00.1600`)** — all commands fail-closed on any other firmware build.
 2. **[Toolya](https://github.com/grom-labs/toolya)** (for session root ADB and SELinux permissive on stock during initial setup).
 3. **Python 3.12+**, **`adb`**, and **Zig 0.15.2+** (used to cross-compile the small static AArch64 C helpers, ARM64 kernel shims, and boot proxy — no Linux VM or WSL needed).
-4. A **microSD card (>= 8 GiB)** — can be partitioned & formatted directly inside the goggles via `second-sight format-sd --yes` (`NATARTOS` 64 MiB FAT32, `G3ROOT` ext4, `G3VIDEO` exFAT, `G3VENDOR` 512 MiB ext4 with stock vendor UUID).
-5. *(Optional)* **[Natartos](https://github.com/grom-labs/natartos)** if you also want the goggles **More menu** launcher (`mod_sd_boot.so`) in addition to or instead of card-present auto-boot.
+4. **Multiple goggles attached with the same ADB serial?** Pass `--transport <transport_id>` (from `adb devices -l`) to `extract`, `capture-init`, `detect-sd`, `format-sd`, `provision-sd`, `install-launcher`, and `install-autoboot`/`uninstall-autoboot`. `capture-init` also filters by product `e3t_zv902` after reboot, so a second device on the same host is never selected by accident.
+5. A **microSD card (>= 8 GiB)** — can be partitioned & formatted directly inside the goggles via `second-sight format-sd --yes` (`NATARTOS` 64 MiB FAT32, `G3ROOT` ext4, `G3VIDEO` exFAT, `G3VENDOR` 512 MiB ext4 with stock vendor UUID).
+6. *(Optional)* **[Natartos](https://github.com/grom-labs/natartos)** if you also want the goggles **More menu** launcher (`mod_sd_boot.so`) in addition to or instead of card-present auto-boot.
 
 ## Install
 
@@ -63,6 +74,8 @@ second-sight capture-init --out work/extracted --toolya /path/to/toolya --zig /p
 ```
 
 This stages a self-cleaning hardlink pad in `/data/remote_cache` (delaying `free_initmem()` to ~27s), ensures `dji.system_service=1` is set in `/vendor/build.prop`, and temporarily installs a clean-room Zig-compiled one-shot capture helper (read-only on `/dev/mem`, zero kernel memory writes, SELinux stays Enforcing) via a verified passthrough `/vendor/lib64/gps.default.so` proxy (always backing up and verifying the factory library at `/vendor/lib64/gps.default.stock.so` first). On reboot, the helper dumps physical `0xEE0000..0xF6FFFF` (576 KiB) to `/blackbox/g3_initcap.bin`, wakes the USB gadget (`otg_state=1`), and the host pulls and SHA-256 verifies `.init.text`, deletes the temporary `/blackbox` files, and restores `/vendor` byte-exact (`ro`). It never modifies `/system`.
+
+On builds where a running vendor service holds a writable private mapping of a `/vendor` library (seen on 38460), `capture-init` briefly stops `dji_sys` while remounting `/vendor` read-only and restarts it during restore, so the final mount is verified read-only without a reboot.
 
 If interrupted mid-capture, restore all `/vendor` files byte-exact at any time with:
 

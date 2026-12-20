@@ -1,8 +1,8 @@
 /* MIT License — Clean-room Stage-2 card-present SD OS auto-boot worker
- * with Back-button cancel for DJI Goggles 3 (retail build 35808).
+ * with Back-button cancel for DJI Goggles 3 (supported retail builds).
  *
  * Policy:
- *   - Runs on stock build 35808 only (exits immediately if already on SD OS).
+ *   - Runs on the profile-selected stock build only (exits immediately if already on SD OS).
  *   - Stays 100% stock Enforcing if:
  *       * /data/.g3_sd_boot_disabled exists (kill-switch)
  *       * Back button (KEY_BACK = 0x9e on /dev/input/event0 gpio_keys) is
@@ -40,7 +40,7 @@
 #define EVENT0_PATH "/dev/input/event0"
 #define SD_HOST_PATH "/sys/bus/platform/devices/f9304000.dwsd0/mmc_host"
 #ifndef EXPECTED_RELEASE
-#define EXPECTED_RELEASE "5.4.123-rt59-g9f5c230d0af7-ab35808"
+#error "EXPECTED_RELEASE must be defined by the profile-aware installer"
 #endif
 
 #ifndef KEY_BACK

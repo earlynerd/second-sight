@@ -8,7 +8,10 @@ No proprietary DJI binaries or file contents are stored in this repository.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
+
+G3_PRODUCT = "e3t_zv902"
 
 # Shared kernel/hardware layout constants across supported retail builds (35808, 38460)
 KERNEL_VERSION_PREFIX = "#4 SMP PREEMPT_RT "
@@ -112,6 +115,7 @@ class BuildProfile:
     product_config_sha256: str
     dji_json_sha256: str
     spi_slave_mic_ko_sha256: str
+    mctf_context_address: int
     extra_root_services: tuple[str, ...] = ()
     extra_product_properties: tuple[str, ...] = ()
     symbol_aliases: dict[str, str] = field(default_factory=dict)
@@ -162,6 +166,7 @@ PROFILE_35808 = BuildProfile(
     product_config_sha256="00de97f581aecf7b2b7c7442598a0fbc0582495d32ee2590966dd0a543e47c5b",
     dji_json_sha256="3d2858884dfb10e2d3d1f7af6b85f9204efb5ca7f8b6c819c4bdd85277eded95",
     spi_slave_mic_ko_sha256="628d5f0b2ac7ce2d385710e416388b992073c90b92a7b63525c78714c356d2e2",
+    mctf_context_address=0xFFFFFFC01185AD68,
 )
 
 PROFILE_38460 = BuildProfile(
@@ -178,6 +183,7 @@ PROFILE_38460 = BuildProfile(
     product_config_sha256="7e0547e7463dc228e77808d774342092ce7dff13dcd393517c74b80accaacc7a",
     dji_json_sha256="61132b7c2f35a86146bc2a3e0b7158446e7101d74bf6bf24abbfb4d463d7493a",
     spi_slave_mic_ko_sha256="7eee4cbe08739908418ac6c72553ad393c37764e558d8bf2435665b14dbce7ec",
+    mctf_context_address=0xFFFFFFC01185AD68,
     extra_root_services=("interconnect_service",),
     extra_product_properties=("dji.interconnect_service",),
     symbol_aliases={"panel_num.49616": "panel_num.49632", "first.49692": "first.49708"},
@@ -227,6 +233,24 @@ def detect_kernel_profile(image: bytes | bytearray) -> BuildProfile:
             f"({', '.join(p.kernel_release for p in BUILD_PROFILES.values())})"
         )
     return matches[0]
+
+
+SCRIPTS_DIR = Path(__file__).with_name("scripts")
+
+
+def render_profile_script(name: str, profile: BuildProfile) -> bytes:
+    """Render a shell template under scripts/ with profile-specific verification values."""
+    text = (SCRIPTS_DIR / name).read_text(encoding="utf-8").replace("\r\n", "\n")
+    replacements = {
+        "@EXPECTED_BUILD@": profile.build_incremental,
+        "@EXPECTED_RELEASE@": profile.kernel_release,
+        "@EXPECTED_MIC_SHA256@": profile.spi_slave_mic_ko_sha256,
+    }
+    for token, value in replacements.items():
+        text = text.replace(token, value)
+    if "@EXPECTED_" in text:
+        raise ValueError(f"Unrendered profile placeholder in {name}")
+    return text.encode("utf-8")
 
 
 # Backward-compatible aliases (build 35808 defaults)

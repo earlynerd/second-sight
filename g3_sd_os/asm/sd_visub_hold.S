@@ -106,7 +106,7 @@ call_mutex_lock:
     mov x0, x22
     blr x9
 
-    mov w0, #4  // build 35808 WORK_CPU_UNBOUND
+    mov w0, #4  // WORK_CPU_UNBOUND
     ldr x1, .Lpm_wq
     ldr x1, [x1]
     add x2, x22, #0x580  // power_off_work

@@ -19,11 +19,8 @@ esac
 
 [ "$(id -u)" = 0 ] || fail 'Run from the existing root ADB session.'
 stock_build=$(getprop ro.build.version.incremental)
-case "$stock_build" in
-    35808) expected_mic_sha256=628d5f0b2ac7ce2d385710e416388b992073c90b92a7b63525c78714c356d2e2 ;;
-    38460) expected_mic_sha256=7eee4cbe08739908418ac6c72553ad393c37764e558d8bf2435665b14dbce7ec ;;
-    *) fail "Expected retail build 35808 or 38460, got ${stock_build:-unknown}." ;;
-esac
+[ "$stock_build" = '@EXPECTED_BUILD@' ] || fail "Expected retail build @EXPECTED_BUILD@, got ${stock_build:-unknown}."
+expected_mic_sha256=@EXPECTED_MIC_SHA256@
 
 # The external card's mmcblk number can change. Match devices by the SD
 # controller and mounts by major:minor, including mounts made via aliases.

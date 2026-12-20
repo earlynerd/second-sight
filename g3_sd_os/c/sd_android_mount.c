@@ -1,4 +1,4 @@
-/* Mount SD views with the file-descriptor mount API available in build 35808. */
+/* Mount SD views with the file-descriptor mount API available in supported retail builds. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <linux/mount.h>
@@ -67,7 +67,7 @@ static int clone_view(const char *source, const char *target, unsigned int flags
 }
 
 #ifndef G3_SUBTREE
-#define G3_SUBTREE ".g3-android-35808"
+#error "G3_SUBTREE must be defined by the profile-aware build"
 #endif
 
 static const char media_subtree[] = G3_SUBTREE "/data/media";
@@ -90,7 +90,7 @@ static int attach_media_view(int fd, const char *target)
     }
     int rc = attach_mount(fd, view);
     if (!rc) {
-        /* 35808 can clone only after the source view joins this namespace. */
+        /* The source view can be cloned only after it joins this namespace. */
         snprintf(source, sizeof(source), "%s/%s", view, media_subtree);
         rc = clone_view(source, target, AT_SYMLINK_NOFOLLOW);
         if (umount(view)) {

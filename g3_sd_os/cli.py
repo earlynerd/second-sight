@@ -40,13 +40,13 @@ def _cmd_watch_adb(args: argparse.Namespace) -> int:
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
-    extract_stock_inputs(args.out.resolve(), adb=args.adb, serial=args.serial)
+    extract_stock_inputs(args.out.resolve(), adb=args.adb, serial=args.serial, transport=args.transport)
     return 0
 
 
 def _cmd_capture_init(args: argparse.Namespace) -> int:
     if args.restore_only:
-        restore_build_prop(args.restore_only.resolve(), adb=args.adb, serial=args.serial)
+        restore_build_prop(args.restore_only.resolve(), adb=args.adb, serial=args.serial, transport=args.transport)
         return 0
     zig = find_zig(args.zig)
     capture_init_region(
@@ -55,6 +55,7 @@ def _cmd_capture_init(args: argparse.Namespace) -> int:
         toolya=args.toolya,
         adb=args.adb,
         serial=args.serial,
+        transport=args.transport,
         pad_dirs=args.pad_dirs,
         links_per_dir=args.links_per_dir,
         boot_timeout=args.boot_timeout,
@@ -167,7 +168,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
 
 def _cmd_detect_sd(args: argparse.Namespace) -> int:
-    info = detect_sd_card(adb=args.adb, serial=args.serial)
+    info = detect_sd_card(adb=args.adb, serial=args.serial, transport=args.transport)
     print(json.dumps(info, indent=2))
     return 0
 
@@ -180,6 +181,7 @@ def _cmd_format_sd(args: argparse.Namespace) -> int:
         yes=args.yes,
         adb=args.adb,
         serial=args.serial,
+        transport=args.transport,
     )
     print(json.dumps(info, indent=2))
     if "G3ROOT" in info:
@@ -189,12 +191,12 @@ def _cmd_format_sd(args: argparse.Namespace) -> int:
 
 def _cmd_provision_sd(args: argparse.Namespace) -> int:
     zig = find_zig(args.zig)
-    provision_sd_card(args.bundle.resolve(), zig=zig, adb=args.adb, serial=args.serial)
+    provision_sd_card(args.bundle.resolve(), zig=zig, adb=args.adb, serial=args.serial, transport=args.transport)
     return 0
 
 
 def _cmd_install_launcher(args: argparse.Namespace) -> int:
-    install_launcher(args.launcher.resolve(), adb=args.adb, serial=args.serial)
+    install_launcher(args.launcher.resolve(), adb=args.adb, serial=args.serial, transport=args.transport)
     return 0
 
 
@@ -207,6 +209,7 @@ def _cmd_install_autoboot(args: argparse.Namespace) -> int:
         backup_dir=args.backup_dir.resolve() if args.backup_dir else None,
         adb=args.adb,
         serial=args.serial,
+        transport=args.transport,
     )
     return 0
 
@@ -216,6 +219,7 @@ def _cmd_uninstall_autoboot(args: argparse.Namespace) -> int:
         restore_hook=args.restore_hook.resolve() if args.restore_hook else None,
         adb=args.adb,
         serial=args.serial,
+        transport=args.transport,
     )
     return 0
 
@@ -247,6 +251,7 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--out", type=Path, default=Path("extracted"), help="Output directory for extracted stock inputs")
     ex.add_argument("--adb", default="adb")
     ex.add_argument("--serial")
+    ex.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     ex.set_defaults(func=_cmd_extract)
 
     # capture-init
@@ -256,6 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
     ci.add_argument("--toolya", type=Path, help="Path to toolya executable")
     ci.add_argument("--adb", default="adb")
     ci.add_argument("--serial")
+    ci.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     ci.add_argument("--pad-dirs", type=int, default=200)
     ci.add_argument("--links-per-dir", type=int, default=2200, help="Hardlinks per dir (200x2200 = 440k ~ 22s)")
     ci.add_argument("--boot-timeout", type=float, default=90.0)
@@ -288,6 +294,7 @@ def build_parser() -> argparse.ArgumentParser:
     ds = sub.add_parser("detect-sd", help="Inspect G3ROOT/G3VENDOR/G3VIDEO partitions on the inserted SD card.")
     ds.add_argument("--adb", default="adb")
     ds.add_argument("--serial")
+    ds.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     ds.set_defaults(func=_cmd_detect_sd)
 
     # format-sd
@@ -298,6 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     fs.add_argument("--yes", action="store_true", help="Confirm erasing the removable SD card")
     fs.add_argument("--adb", default="adb")
     fs.add_argument("--serial")
+    fs.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     fs.set_defaults(func=_cmd_format_sd)
 
     # provision-sd
@@ -306,6 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--zig", type=Path, help="Path to Zig 0.15.2+ executable")
     pr.add_argument("--adb", default="adb")
     pr.add_argument("--serial")
+    pr.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     pr.set_defaults(func=_cmd_provision_sd)
 
     # install-launcher
@@ -313,6 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
     il.add_argument("launcher", type=Path, help="Built Natartos launcher package directory")
     il.add_argument("--adb", default="adb")
     il.add_argument("--serial")
+    il.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     il.set_defaults(func=_cmd_install_launcher)
 
     # install-autoboot
@@ -323,6 +333,7 @@ def build_parser() -> argparse.ArgumentParser:
     ia.add_argument("--backup-dir", type=Path, help="Directory to save a backup of any replaced hook")
     ia.add_argument("--adb", default="adb")
     ia.add_argument("--serial")
+    ia.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     ia.set_defaults(func=_cmd_install_autoboot)
 
     # uninstall-autoboot
@@ -330,6 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     ua.add_argument("--restore-hook", type=Path, help="Optional saved gps.default.so hook to restore instead of factory")
     ua.add_argument("--adb", default="adb")
     ua.add_argument("--serial")
+    ua.add_argument("--transport", help="Explicit adb transport id (selects one device when serials collide)")
     ua.set_defaults(func=_cmd_uninstall_autoboot)
 
     return p

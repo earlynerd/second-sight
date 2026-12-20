@@ -1,6 +1,6 @@
-"""One-shot pre-free 576 KiB kernel .init capture for DJI Goggles 3 build 35808.
+"""One-shot pre-free 576 KiB kernel .init capture for DJI Goggles 3 builds 35808/38460.
 
-On retail build 35808, start_dji_system.sh executes:
+On supported retail builds, start_dji_system.sh executes:
     rm -rf /data/remote_cache
     ...
     cat /proc/deferred_initcalls &   # triggers free_initmem() in ~300 ms
@@ -12,7 +12,7 @@ free_initmem() has already wiped physical 0xEE0000..0xF6FFFF), capture runs
 on-device inside an early-boot one-shot helper compiled locally from clean-room
 C by Zig (zero DJI IP, zero kernel memory writes, SELinux stays Enforcing):
 
-  1. Verifies stock build 35808, battery level, /vendor/build.prop, and
+  1. Verifies the detected stock build profile, battery level, /vendor/build.prop, and
      /vendor/lib64/gps.default.so. Saves local backups + capture_restore.json.
   2. Auto-detects the /vendor GPS hook state:
      - Bone-stock goggles (public default, gps.default.so == 57a7043d...):
@@ -54,13 +54,31 @@ import time
 
 from .adb_watch import find_toolya, probe_usb, run_toolya_adb
 from .constants import (
+    G3_PRODUCT,
     INIT_SIZE,
     INIT_TEXT_SIZE,
     NATARTOS_GPS_PROXY_SHA256,
     STOCK_GPS_HAL_SHA256,
 )
-from .extract import adb_checked, adb_cmd, adb_shell_text, verify_stock_session
+from .extract import (
+    adb_checked,
+    adb_cmd,
+    adb_shell_text,
+    find_target_transport,
+    verify_stock_session,
+)
 from .zig_tools import compile_gps_proxy_aarch64, compile_static_aarch64
+
+
+_REMOUNT_HELPER = (
+    "remount_vendor_ro() { if mount -o remount,ro /vendor 2>/dev/null; then return 0; fi; "
+    "setprop ctl.stop dji_sys 2>/dev/null || true; sleep 1; mount -o remount,ro /vendor; }; "
+    "remount_vendor_ro_restore() { remount_stopped_dji_sys=0; "
+    "if ! mount -o remount,ro /vendor 2>/dev/null; then "
+    "setprop ctl.stop dji_sys 2>/dev/null || true; remount_stopped_dji_sys=1; sleep 1; "
+    "mount -o remount,ro /vendor; fi; "
+    "if [ \"$remount_stopped_dji_sys\" = 1 ]; then setprop ctl.start dji_sys 2>/dev/null || true; fi; }; "
+)
 
 
 C_DIR = Path(__file__).with_name("c")
@@ -83,18 +101,6 @@ def _run_toolya_permissive(toolya: Path, timeout: float = 30.0) -> None:
     if res.returncode != 0:
         detail = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
         raise RuntimeError(f"toolya selinux permissive failed: {detail}")
-
-
-def _wait_for_adb_serial(adb: str, timeout: float, poll: float = 0.25) -> str:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        res = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=10)
-        for line in res.stdout.splitlines()[1:]:
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == "device":
-                return parts[0]
-        time.sleep(poll)
-    raise TimeoutError(f"No authorized ADB device appeared within {timeout:.0f}s")
 
 
 def _remote_sha256(base: list[str], path: str) -> str | None:
@@ -128,28 +134,34 @@ def _detect_vendor_mode(base: list[str]) -> tuple[str, str | None, str | None]:
     )
 
 
-def restore_build_prop(backup_path: Path, *, adb: str = "adb", serial: str | None = None) -> None:
+def restore_build_prop(
+    backup_path: Path,
+    *,
+    adb: str = "adb",
+    serial: str | None = None,
+    transport: str | int | None = None,
+) -> None:
     """Restore byte-exact /vendor files from capture_restore.json OR a standalone build.prop backup."""
     if backup_path.suffix == ".json":
         manifest = json.loads(backup_path.read_text(encoding="utf-8"))
-        _restore_from_manifest(manifest, adb=adb, serial=serial)
+        _restore_from_manifest(manifest, adb=adb, serial=serial, transport=transport)
         return
 
     orig_bytes = backup_path.read_bytes()
     orig_sha = sha256(orig_bytes).hexdigest()
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     adb_checked(base, "push", str(backup_path), "/dev/g3-build-prop.bak", timeout=20)
     adb_shell_text(
         base,
         (
-            "set -eu; "
+            "set -eu; " + _REMOUNT_HELPER +
             f"[ \"$(sha256sum /dev/g3-build-prop.bak | cut -d ' ' -f 1)\" = '{orig_sha}' ]; "
             "mount -o remount,rw /vendor; "
-            "trap 'mount -o remount,ro /vendor; rm -f /dev/g3-build-prop.bak' EXIT; "
+            "trap 'remount_vendor_ro_restore; rm -f /dev/g3-build-prop.bak' EXIT; "
             "cat /dev/g3-build-prop.bak > /vendor/build.prop; "
             "sync; "
             f"[ \"$(sha256sum /vendor/build.prop | cut -d ' ' -f 1)\" = '{orig_sha}' ]; "
-            "mount -o remount,ro /vendor; "
+            "remount_vendor_ro_restore; "
             "rm -f /dev/g3-build-prop.bak; "
             "trap - EXIT; "
             "grep ' /vendor ' /proc/self/mountinfo"
@@ -159,9 +171,15 @@ def restore_build_prop(backup_path: Path, *, adb: str = "adb", serial: str | Non
     print(f"Restored pre-capture /vendor/build.prop ({orig_sha[:16]}...) and remounted /vendor ro.")
 
 
-def _restore_from_manifest(manifest: dict, *, adb: str = "adb", serial: str | None = None) -> None:
+def _restore_from_manifest(
+    manifest: dict,
+    *,
+    adb: str = "adb",
+    serial: str | None = None,
+    transport: str | int | None = None,
+) -> None:
     """Atomically restore all /vendor files modified for capture and remount /vendor ro."""
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     mode = manifest["mode"]
     bp_backup = Path(manifest["build_prop_backup"])
     bp_sha = manifest["build_prop_sha256"]
@@ -181,11 +199,11 @@ def _restore_from_manifest(manifest: dict, *, adb: str = "adb", serial: str | No
         adb_shell_text(
             base,
             (
-                "set -eu; "
+                "set -eu; " + _REMOUNT_HELPER +
                 f"[ \"$(sha256sum /dev/g3-restore-bp | cut -d ' ' -f 1)\" = '{bp_sha}' ]; "
                 f"[ \"$(sha256sum /dev/g3-restore-gps | cut -d ' ' -f 1)\" = '{gps_sha}' ]; "
                 "mount -o remount,rw /vendor; "
-                "trap 'mount -o remount,ro /vendor; rm -f /dev/g3-restore-bp /dev/g3-restore-gps' EXIT; "
+                "trap 'remount_vendor_ro_restore; rm -f /dev/g3-restore-bp /dev/g3-restore-gps' EXIT; "
                 f"cp /dev/g3-restore-gps '{GPS_MAIN}.restore.tmp'; "
                 f"chmod 0644 '{GPS_MAIN}.restore.tmp'; "
                 f"chown root:root '{GPS_MAIN}.restore.tmp'; "
@@ -197,7 +215,7 @@ def _restore_from_manifest(manifest: dict, *, adb: str = "adb", serial: str | No
                 "cat /dev/g3-restore-bp > /vendor/build.prop; "
                 "sync; "
                 f"[ \"$(sha256sum /vendor/build.prop | cut -d ' ' -f 1)\" = '{bp_sha}' ]; "
-                "mount -o remount,ro /vendor; "
+                "remount_vendor_ro_restore; "
                 "rm -f /dev/g3-restore-bp /dev/g3-restore-gps; "
                 "trap - EXIT"
             ),
@@ -216,11 +234,11 @@ def _restore_from_manifest(manifest: dict, *, adb: str = "adb", serial: str | No
         adb_shell_text(
             base,
             (
-                "set -eu; "
+                "set -eu; " + _REMOUNT_HELPER +
                 f"[ \"$(sha256sum /dev/g3-restore-bp | cut -d ' ' -f 1)\" = '{bp_sha}' ]; "
                 f"[ \"$(sha256sum /dev/g3-restore-sup | cut -d ' ' -f 1)\" = '{sup_sha}' ]; "
                 "mount -o remount,rw /vendor; "
-                "trap 'mount -o remount,ro /vendor; rm -f /dev/g3-restore-bp /dev/g3-restore-sup' EXIT; "
+                "trap 'remount_vendor_ro_restore; rm -f /dev/g3-restore-bp /dev/g3-restore-sup' EXIT; "
                 f"cp /dev/g3-restore-sup '{NATARTOS_SUPERVISOR}.restore.tmp'; "
                 f"chmod 0755 '{NATARTOS_SUPERVISOR}.restore.tmp'; "
                 f"chown root:root '{NATARTOS_SUPERVISOR}.restore.tmp'; "
@@ -230,7 +248,7 @@ def _restore_from_manifest(manifest: dict, *, adb: str = "adb", serial: str | No
                 "cat /dev/g3-restore-bp > /vendor/build.prop; "
                 "sync; "
                 f"[ \"$(sha256sum /vendor/build.prop | cut -d ' ' -f 1)\" = '{bp_sha}' ]; "
-                "mount -o remount,ro /vendor; "
+                "remount_vendor_ro_restore; "
                 "rm -f /dev/g3-restore-bp /dev/g3-restore-sup; "
                 "trap - EXIT"
             ),
@@ -283,6 +301,8 @@ def capture_init_region(
     toolya: Path | None = None,
     adb: str = "adb",
     serial: str | None = None,
+    transport: str | int | None = None,
+    target_product: str = G3_PRODUCT,
     pad_dirs: int = 200,
     links_per_dir: int = 2200,
     boot_timeout: float = 90.0,
@@ -290,7 +310,7 @@ def capture_init_region(
 ) -> Path:
     """Perform the one-shot pre-free 576 KiB .init capture and restore /vendor byte-exact."""
     toolya_exe = find_toolya(toolya)
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     session = verify_stock_session(base, require_permissive=False)
     profile = session["profile"]
     pre_boot_id = session["boot_id"]
@@ -405,12 +425,12 @@ def capture_init_region(
             adb_shell_text(
                 base,
                 (
-                    "set -eu; "
+                    "set -eu; " + _REMOUNT_HELPER +
                     f"[ \"$(sha256sum /dev/g3-cap-bp | cut -d ' ' -f 1)\" = '{patched_bp_sha}' ]; "
                     f"[ \"$(sha256sum /dev/g3-cap-worker | cut -d ' ' -f 1)\" = '{worker_sha}' ]; "
                     f"[ \"$(sha256sum /dev/g3-cap-proxy | cut -d ' ' -f 1)\" = '{proxy_sha}' ]; "
                     "mount -o remount,rw /vendor; "
-                    "trap 'mount -o remount,ro /vendor; rm -f /dev/g3-cap-bp /dev/g3-cap-worker /dev/g3-cap-proxy' EXIT; "
+                    "trap 'remount_vendor_ro_restore; rm -f /dev/g3-cap-bp /dev/g3-cap-worker /dev/g3-cap-proxy' EXIT; "
                     f"if [ ! -f '{GPS_STOCK}' ]; then "
                     f"  cp '{GPS_MAIN}' '{GPS_STOCK}.tmp'; "
                     f"  chmod 0644 '{GPS_STOCK}.tmp'; chown root:root '{GPS_STOCK}.tmp'; "
@@ -434,7 +454,7 @@ def capture_init_region(
                     "cat /dev/g3-cap-bp > /vendor/build.prop; "
                     "sync; "
                     f"[ \"$(sha256sum /vendor/build.prop | cut -d ' ' -f 1)\" = '{patched_bp_sha}' ]; "
-                    "mount -o remount,ro /vendor; "
+                    "remount_vendor_ro; "
                     "rm -f /dev/g3-cap-bp /dev/g3-cap-worker /dev/g3-cap-proxy; "
                     "trap - EXIT"
                 ),
@@ -444,11 +464,11 @@ def capture_init_region(
             adb_shell_text(
                 base,
                 (
-                    "set -eu; "
+                    "set -eu; " + _REMOUNT_HELPER +
                     f"[ \"$(sha256sum /dev/g3-cap-bp | cut -d ' ' -f 1)\" = '{patched_bp_sha}' ]; "
                     f"[ \"$(sha256sum /dev/g3-cap-worker | cut -d ' ' -f 1)\" = '{worker_sha}' ]; "
                     "mount -o remount,rw /vendor; "
-                    "trap 'mount -o remount,ro /vendor; rm -f /dev/g3-cap-bp /dev/g3-cap-worker' EXIT; "
+                    "trap 'remount_vendor_ro_restore; rm -f /dev/g3-cap-bp /dev/g3-cap-worker' EXIT; "
                     f"cp /dev/g3-cap-worker '{NATARTOS_SUPERVISOR}.tmp'; "
                     f"chmod 0755 '{NATARTOS_SUPERVISOR}.tmp'; chown root:root '{NATARTOS_SUPERVISOR}.tmp'; "
                     f"chcon u:object_r:vendor_file:s0 '{NATARTOS_SUPERVISOR}.tmp' 2>/dev/null || true; "
@@ -457,7 +477,7 @@ def capture_init_region(
                     "cat /dev/g3-cap-bp > /vendor/build.prop; "
                     "sync; "
                     f"[ \"$(sha256sum /vendor/build.prop | cut -d ' ' -f 1)\" = '{patched_bp_sha}' ]; "
-                    "mount -o remount,ro /vendor; "
+                    "remount_vendor_ro; "
                     "rm -f /dev/g3-cap-bp /dev/g3-cap-worker; "
                     "trap - EXIT"
                 ),
@@ -482,39 +502,50 @@ def capture_init_region(
     subprocess.run([*base, "shell", "-T", "sync && /system/xbin/busybox reboot -f"], timeout=20)
     time.sleep(4.0)
 
-    # Wait for goggles USB (woken by initcap_worker's otg_state=1) and enable ADB via Toolya
+    # Wait for the target goggles' ADB transport (product-filtered, safe when another
+    # device with the same adb serial is also attached) and enable ADB via Toolya.
     t_reboot = time.monotonic()
     deadline = t_reboot + boot_timeout
-    print(f"Waiting for goggles on USB (timeout {boot_timeout:.0f}s) ...", flush=True)
-    enabled = False
+    print(f"Waiting for {target_product} ADB on USB (timeout {boot_timeout:.0f}s) ...", flush=True)
+    new_transport: str | None = None
+    last_enable = 0.0
     while time.monotonic() < deadline:
         try:
-            present, adb_live, ignored, _ = probe_usb()
-        except NotImplementedError:
-            present, adb_live, ignored = True, False, False
-        if present and not ignored and adb_live:
-            print(f"  [{time.monotonic() - t_reboot:.1f}s] USB ADB already live", flush=True)
-            enabled = True
+            new_transport = find_target_transport(adb, target_product)
+        except Exception:
+            new_transport = None
+        if new_transport:
+            print(
+                f"  [{time.monotonic() - t_reboot:.1f}s] ADB transport {new_transport} "
+                f"({target_product}) online",
+                flush=True,
+            )
             break
-        if present and not ignored:
-            print(f"  [{time.monotonic() - t_reboot:.1f}s] Goggles on USB; enabling ADB via Toolya ...", flush=True)
-            if run_toolya_adb(toolya_exe, telemetry=False, timeout=20.0):
-                enabled = True
-                break
-            time.sleep(1.5)
-            continue
+        if time.monotonic() - last_enable >= 1.5:
+            try:
+                present, adb_live, ignored, _ = probe_usb()
+            except NotImplementedError:
+                present, adb_live, ignored = True, False, False
+            if present and not ignored:
+                print(
+                    f"  [{time.monotonic() - t_reboot:.1f}s] Goggles on USB; enabling ADB via Toolya ...",
+                    flush=True,
+                )
+                run_toolya_adb(toolya_exe, telemetry=False, timeout=20.0)
+            last_enable = time.monotonic()
         time.sleep(0.5)
 
-    if not enabled:
+    if not new_transport:
         raise RuntimeError(
             "Goggles did not re-enumerate on USB within timeout. Power-cycle if needed, enable ADB "
             f"with Toolya, and run `second-sight capture-init --restore-only {restore_path}`."
         )
 
-    new_serial = _wait_for_adb_serial(adb, timeout=25.0)
-    print(f"  [{time.monotonic() - t_reboot:.1f}s] ADB {new_serial} online; setting SELinux permissive & pulling capture ...", flush=True)
-    new_base = adb_cmd(adb, new_serial)
-    _run_toolya_permissive(toolya_exe)
+    print(
+        f"  [{time.monotonic() - t_reboot:.1f}s] setting SELinux permissive & pulling capture ...",
+        flush=True,
+    )
+    new_base = adb_cmd(adb, transport=new_transport)
 
     new_boot_id = ""
     payload = b""
@@ -522,6 +553,7 @@ def capture_init_region(
     dmesg_witnesses: list[str] = []
     init_path = output_dir / "kernel_init.bin"
     try:
+        _run_toolya_permissive(toolya_exe)
         new_boot_id = adb_shell_text(new_base, "cat /proc/sys/kernel/random/boot_id")
         cap_log = adb_shell_text(new_base, "cat /blackbox/g3_initcap.log 2>/dev/null || echo '(no log)'")
         dmesg_txt = adb_shell_text(
@@ -539,7 +571,7 @@ def capture_init_region(
         )
     finally:
         # ALWAYS restore /vendor files byte-exact and remount /vendor ro
-        _restore_from_manifest(restore_manifest, adb=adb, serial=new_serial)
+        _restore_from_manifest(restore_manifest, adb=adb, transport=new_transport)
 
     if new_boot_id == pre_boot_id:
         raise RuntimeError("boot_id did not change after reboot")

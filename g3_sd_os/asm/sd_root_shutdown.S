@@ -1,7 +1,7 @@
 .section .text.sd_root_shutdown, "ax", %progbits
 .balign 8
 
-/* Named call sites are resolved against the verified build 35808 symbol map. */
+/* Named call sites are resolved against the verified per-build symbol map. */
 .macro call target
     .global call_\target
 call_\target:
@@ -124,7 +124,7 @@ tail_device_shutdown:
 .global sd_root_subtree
 sd_root_subtree:
 .Lsubtree:
-    .asciz ".g3-android-35808"
+    .asciz ".g3-android-BUILD"
 .Lext4:
     .asciz "ext4"
 .Lresult:
