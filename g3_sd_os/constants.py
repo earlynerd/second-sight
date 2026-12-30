@@ -46,6 +46,10 @@ STOCK_VENDOR_UUID = "57f8f4bc-abf4-655f-bf67-946fc0f9f25b"
 STOCK_EARLY_MOUNT_RC_SHA256 = "4b5346a79275137284d74718a9131e780c0d5dc04e17e8b096eeeb08fd6a1c4e"
 STOCK_FSTAB_E3T_SHA256 = "757ce6df4cf1b6cb55e167b244c91016bec699ba0c077452d263ffa8e754ba7e"
 STOCK_MEDIA_STORAGE_CONF_SHA256 = "4c43620bcf1b32832ce7c59a4eaa2e914e6e073c8e9edb14d7e9935460e9d709"
+STOCK_BLACKBOX_CONF_SHA256 = "08a1b9c5b97e82716bedb809fc8128ce7125b33e0cedef5a65d5efd0244b167a"
+
+# Stock /dev/unrd raw partition aliases backed by regular SD files on SD OS
+SD_UNRD_PARTITIONS = ("cali_raw1", "cali_raw2", "factory_raw", "env")
 
 # Stock Iris display firmware hashes (identical across 35808 and 38460)
 STOCK_IRIS_FIRMWARE_SHA256 = {
@@ -149,6 +153,7 @@ class BuildProfile:
             "dji.json": ("/system/etc/dji.json", self.dji_json_sha256),
             "fstab.e3t": ("/vendor/etc/fstab.e3t", STOCK_FSTAB_E3T_SHA256),
             "media_storage_conf.json": ("/system/etc/media_storage_conf.json", STOCK_MEDIA_STORAGE_CONF_SHA256),
+            "blackbox.json": ("/system/etc/blackbox.json", STOCK_BLACKBOX_CONF_SHA256),
         }
 
 

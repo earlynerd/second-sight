@@ -61,6 +61,32 @@ sd_root_shutdown:
     call memcmp
     cbnz w0, .Lrelease_path
 
+    /* Close any open SD-backed /dev/unrd files before read-only remount. */
+    ldr x21, .Lunrd_lock
+    mov x0, x21
+    call _mutex_lock
+    ldr x22, .Lunrd_procs
+    mov w23, #4
+.Lunrd_loop:
+    ldr w0, [x22, #0x1c]             // slot->refcount
+    cbz w0, .Lunrd_next
+    ldr x0, [x22, #0x08]             // slot->filp
+    cbz x0, .Lunrd_next
+    cmn x0, #0x1000                  // IS_ERR(filp)
+    b.hi .Lunrd_next
+    str xzr, [x22, #0x00]            // slot->ctx = NULL
+    mov x1, #-19                     // ERR_PTR(-ENODEV)
+    str x1, [x22, #0x08]             // slot->filp = ERR_PTR(-ENODEV)
+    str wzr, [x22, #0x1c]            // slot->refcount = 0
+    mov x1, xzr                      // id = NULL
+    call filp_close
+.Lunrd_next:
+    add x22, x22, #0x58
+    subs w23, w23, #1
+    b.ne .Lunrd_loop
+    mov x0, x21
+    call _mutex_unlock
+
     add x21, x19, #SB_UMOUNT
     mov x0, x21
     call down_write
@@ -134,3 +160,11 @@ sd_root_subtree:
 sd_root_uuid:
 .Luuid:
     .zero 16
+.global sd_unrd_lock
+sd_unrd_lock:
+.Lunrd_lock:
+    .quad 0
+.global sd_unrd_procs
+sd_unrd_procs:
+.Lunrd_procs:
+    .quad 0

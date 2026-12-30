@@ -13,6 +13,7 @@ from .constants import (
     ALPINE_INITRAMFS_URL,
     BuildProfile,
     PROFILE_35808,
+    STOCK_BLACKBOX_CONF_SHA256,
     STOCK_INIT_BIN_SHA256,
     STOCK_IRIS_FIRMWARE_SHA256,
     STOCK_MODULE_OPTIONS,
@@ -32,6 +33,7 @@ MEDIA_SOURCE = "/dev/block/by-name/media"
 MEDIA_TARGET = "/mnt/media_rw/emulated"
 DVR_PATH = "/mnt/media_rw/sdcard0"
 STORAGE_CONFIG = "/system/etc/media_storage_conf.json"
+BLACKBOX_CONFIG = "/system/etc/blackbox.json"
 
 EXCLUDED_SERVICES = {"dji_upgrade", "dji_sec", "dji_amt"}
 EXCLUDED_PROPERTIES = {"dji.upgrade_service", "dji.sec_service", "dji.amt_service"}
@@ -298,6 +300,7 @@ def generate_sd_init_rc(extracted_dir: Path, profile: BuildProfile = PROFILE_358
             "mkdir /mnt/media_rw 0750 root media_rw",
             f"symlink {MEDIA_TARGET} {DVR_PATH}",
             f"restorecon {STORAGE_CONFIG}",
+            f"restorecon {BLACKBOX_CONFIG}",
         ],
         "on late-init": list(stock_rc["on late-init"]),
         "on late-fs": [
@@ -651,6 +654,29 @@ def generate_dvr_storage_json(extracted_dir: Path, profile: BuildProfile = PROFI
     return _replace_once(patched, b'"check_speed": true', b'"check_speed": false')
 
 
+def generate_sd_blackbox_json(extracted_dir: Path, profile: BuildProfile = PROFILE_35808) -> bytes | None:
+    """Patch stock blackbox.json so spc_manager measures /blackbox and /data directory sizes (type 0).
+
+    Stock uses type 1 (statfs whole-partition used space), which triggers false
+    >4000 MB / >500 MB warnings every ~37 s when /blackbox and /data share G3ROOT.
+    Returns None if stock_configs/blackbox.json is absent from an older extract directory.
+    """
+    src = extracted_dir / "stock_configs" / "blackbox.json"
+    if not src.is_file():
+        return None
+    stock = _read_verified(src, profile.stock_config_files["blackbox.json"][1])
+    patched = _replace_once(
+        stock,
+        b'{"name": "blackbox",   "active": 1, "path": "/blackbox",        "type": 1, "threshold_mb": 4000, "rate_monitor": 1}',
+        b'{"name": "blackbox",   "active": 1, "path": "/blackbox",        "type": 0, "threshold_mb": 4000, "rate_monitor": 1}',
+    )
+    return _replace_once(
+        patched,
+        b'{"name": "data",       "active": 1, "path": "/data",            "type": 1, "threshold_mb": 500,  "rate_monitor": 0}',
+        b'{"name": "data",       "active": 1, "path": "/data",            "type": 0, "threshold_mb": 500,  "rate_monitor": 0}',
+    )
+
+
 def _newc_entry(inode: int, name: str, mode: int, data: bytes = b"", device: tuple[int, int] = (0, 0)) -> bytes:
     encoded = name.encode("ascii") + b"\0"
     header = (
@@ -734,6 +760,7 @@ def build_initramfs(
     early_mount_rc = (SCRIPTS_DIR / "sd_android_early_mount.rc").read_bytes().replace(b"\r\n", b"\n")
     sd_init_rc = generate_sd_init_rc(extracted_dir, profile=profile)
     dvr_storage = generate_dvr_storage_json(extracted_dir, profile=profile)
+    sd_blackbox = generate_sd_blackbox_json(extracted_dir, profile=profile)
 
     stock_fstab = _read_verified(
         extracted_dir / "stock_configs" / "fstab.e3t",
@@ -833,6 +860,16 @@ def build_initramfs(
     # Wire G3VENDOR, G3VIDEO vold setup, and DVR storage/init overlays
     before_unmount = b'require_emmc_absent\n"$bb" umount "$readonly"'
     stock_storage_sha = profile.stock_config_files["media_storage_conf.json"][1]
+    blackbox_overlay = ""
+    if sd_blackbox is not None:
+        blackbox_overlay = (
+            f'[ ! -L "$target{BLACKBOX_CONFIG}" ] || restart_stock SD_BLACKBOX_CONFIG_LINK\n'
+            f"printf '%s  %s\\n' '{STOCK_BLACKBOX_CONF_SHA256}' \"$target{BLACKBOX_CONFIG}\" | "
+            '"$bb" sha256sum -c - >/dev/null || restart_stock SD_BLACKBOX_STOCK_CONFIG_MISMATCH\n'
+            f'/bin/sd-mount clone /g3-blackbox.json "$target{BLACKBOX_CONFIG}" '
+            "|| restart_stock SD_BLACKBOX_CONFIG_MOUNT_FAILED\n"
+            f'children="{BLACKBOX_CONFIG} $children"\n'
+        )
     setup = (
         'root_partition=$("$bb" readlink -f "/sys/dev/block/$devnum") || restart_stock SD_ROOT_PARTITION_UNKNOWN\n'
         f"vendor_uuid={STOCK_VENDOR_UUID}\n"
@@ -844,7 +881,8 @@ def build_initramfs(
         f'/bin/sd-mount clone /g3-dvr-storage.json "$target{STORAGE_CONFIG}" '
         "|| restart_stock SD_DVR_CONFIG_MOUNT_FAILED\n"
         f'children="{STORAGE_CONFIG} $children"\n'
-        f'/bin/sd-mount clone /g3-dvr-init.rc "$target/{PROFILE_NAME}" '
+        + blackbox_overlay
+        + f'/bin/sd-mount clone /g3-dvr-init.rc "$target/{PROFILE_NAME}" '
         "|| restart_stock SD_DVR_INIT_MOUNT_FAILED\n"
         f'children="/{PROFILE_NAME} $children"\n'
         '"$bb" cp /g3-tinkerglass-boot.sh "$target/cache/sd_tinkerglass_boot.sh" '
@@ -889,6 +927,11 @@ def build_initramfs(
         ("bin/sd-vold-setup", 0o100644, (SCRIPTS_DIR / "sd_android_vold.sh").read_bytes().replace(b"\r\n", b"\n"), (0, 0)),
         ("bin/sd-vendor-setup", 0o100644, (SCRIPTS_DIR / "sd_android_vendor.sh").read_bytes().replace(b"\r\n", b"\n"), (0, 0)),
         ("g3-dvr-storage.json", 0o100644, dvr_storage, (0, 0)),
+        *(
+            [("g3-blackbox.json", 0o100644, sd_blackbox, (0, 0))]
+            if sd_blackbox is not None
+            else []
+        ),
         ("g3-dvr-init.rc", 0o100644, sd_init_rc, (0, 0)),
         (
             "g3-tinkerglass-boot.sh",
@@ -922,6 +965,7 @@ def build_initramfs(
         "early_mount_rc_sha256": early_hash,
         "mount_helper_sha256": sha256(sd_mount).hexdigest(),
         "dvr_storage_sha256": sha256(dvr_storage).hexdigest(),
+        "blackbox_config_sha256": sha256(sd_blackbox).hexdigest() if sd_blackbox is not None else None,
         "splash_source": splash_source,
         "splash_sha256": sha256(logo).hexdigest(),
         "boot_init_script_sha256": sha256(

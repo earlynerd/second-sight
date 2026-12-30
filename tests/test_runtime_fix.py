@@ -16,6 +16,9 @@ REPO = Path(__file__).resolve().parents[1]
 PKG = REPO / "g3_sd_os"
 SCRIPTS = PKG / "scripts"
 BOOT_INIT = SCRIPTS / "sd_boot_init.sh"
+VOLD_SETUP = SCRIPTS / "sd_android_vold.sh"
+SHUTDOWN_ASM = PKG / "asm" / "sd_root_shutdown.S"
+CLI_PY = PKG / "cli.py"
 AUTOBOOT_WORKER = PKG / "c" / "autoboot_worker.c"
 TINKERGLASS = SCRIPTS / "sd_tinkerglass_boot.sh"
 STOCK_TRANSITION = SCRIPTS / "stock_transition.sh"
@@ -122,6 +125,8 @@ class G3BootInitScriptTests(unittest.TestCase):
             self.assertEqual((root / "proc/sys/kernel/sched_rt_push_count").read_text(), "10\n")
             self.assertEqual((root / "proc/sys/kernel/pull_trylock_enable").read_text(), "1\n")
             self.assertEqual((root / "sys/kernel/debug/memory_monitor_enable").read_text(), "1\n")
+            self.assertEqual((root / "blackbox/info/poweron_count").read_text(), "1\n")
+            self.assertEqual((root / "blackbox/info/boot_index").read_text(), "1\n")
             log = (root / "data/sd_boot_init.log").read_text()
             self.assertIn("zram configured", log)
             self.assertIn("triggered deferred initcalls", log)
@@ -211,6 +216,103 @@ class G3RuntimeStaticTests(unittest.TestCase):
         self.assertIn("for tick in 1 2 3 4 5 6 7 8; do", text)
         self.assertIn("sdr_uart_is_idle && return 0", text)
         self.assertIn("sdr_uart_is_running && break", text)
+
+    def test_bootargs_disables_kmemleak(self) -> None:
+        text = CLI_PY.read_text(encoding="utf-8")
+        self.assertIn("kmemleak=off", text)
+
+    def test_cold_state_zeroes_crashk_res(self) -> None:
+        doc = json.loads(RULES.read_text(encoding="utf-8"))
+        crashk_rules = [r for r in doc["rules"] if r["symbol"] == "crashk_res"]
+        self.assertEqual(
+            crashk_rules,
+            [
+                {"symbol": "crashk_res", "field_offset": 0, "op": "zero", "size": 16},
+                {"symbol": "crashk_res", "field_offset": 40, "op": "zero", "size": 16},
+            ],
+        )
+
+    def test_sd_vold_setup_wires_sd_unrd_backing_files(self) -> None:
+        text = VOLD_SETUP.read_text(encoding="utf-8")
+        for alias in ("cali_raw1", "cali_raw2", "factory_raw", "env"):
+            self.assertIn(alias, text)
+        self.assertIn('ln -s "/cali/unrd/$unrd_name.img" "$unrd_alias"', text)
+        self.assertIn("dd if=/dev/zero of=\"$unrd_file\" bs=65536 count=16", text)
+
+    def test_sd_root_shutdown_closes_open_unrd_handles(self) -> None:
+        text = SHUTDOWN_ASM.read_text(encoding="utf-8")
+        for token in ("sd_unrd_lock", "sd_unrd_procs", "call _mutex_lock", "call filp_close", "call _mutex_unlock"):
+            self.assertIn(token, text)
+        self.assertLess(text.index("call filp_close"), text.index("call reconfigure_super"))
+
+    def test_boot_init_pins_fr_processor_and_increments_boot_index(self) -> None:
+        text = BOOT_INIT.read_text(encoding="utf-8")
+        self.assertIn("fr_processor", text)
+        self.assertIn("taskset -ap 2", text)
+        self.assertIn("poweron_count", text)
+        self.assertIn("persist.sys.boot_index", text)
+
+    def test_generate_sd_blackbox_json_switches_spc_manager_to_dir_mode(self) -> None:
+        from hashlib import sha256
+        from unittest.mock import patch
+
+        from g3_sd_os.constants import STOCK_BLACKBOX_CONF_SHA256
+        from g3_sd_os.initramfs import generate_sd_blackbox_json
+
+        with tempfile.TemporaryDirectory() as td:
+            ex = Path(td)
+            self.assertIsNone(generate_sd_blackbox_json(ex, PROFILE_38460))
+
+            sample = (
+                '{"application":[{"module":"spc_manager","configuration":{"monitoring_list":[\n'
+                '{"name": "blackbox",   "active": 1, "path": "/blackbox",        "type": 1, "threshold_mb": 4000, "rate_monitor": 1},\n'
+                '{"name": "data",       "active": 1, "path": "/data",            "type": 1, "threshold_mb": 500,  "rate_monitor": 0}\n'
+                "]}}]}\n"
+            ).encode("utf-8")
+            cfg = ex / "stock_configs" / "blackbox.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_bytes(sample)
+
+            # Fail-closed when SHA-256 does not match stock blackbox.json
+            with self.assertRaises(ValueError):
+                generate_sd_blackbox_json(ex, PROFILE_38460)
+
+            with patch("g3_sd_os.constants.STOCK_BLACKBOX_CONF_SHA256", sha256(sample).hexdigest()):
+                patched = generate_sd_blackbox_json(ex, PROFILE_38460)
+            self.assertIsNotNone(patched)
+            parsed = json.loads(patched.decode("utf-8"))
+            monitors = parsed["application"][0]["configuration"]["monitoring_list"]
+            self.assertEqual([m["type"] for m in monitors], [0, 0])
+            self.assertEqual(len(STOCK_BLACKBOX_CONF_SHA256), 64)
+
+    def test_local_extracted_builds_patch_crashkernel_and_unrd(self) -> None:
+        from g3_sd_os.kernel_build import (
+            _patch_skip_default_crashkernel,
+            _patch_unrd_regular_file,
+        )
+        from g3_sd_os.kallsyms import decode_kallsyms
+        from g3_sd_os.constants import INIT_OFFSET, INIT_SIZE
+
+        checked = 0
+        for label, extracted, profile in LOCAL_EXTRACTS:
+            kernel_path = extracted / "kernel_dump_full.img"
+            init_path = extracted / "kernel_init.bin"
+            if not kernel_path.is_file() or not init_path.is_file():
+                continue
+            checked += 1
+
+            image = bytearray(kernel_path.read_bytes())
+            image[INIT_OFFSET:INIT_OFFSET + INIT_SIZE] = init_path.read_bytes()
+            symbols = decode_kallsyms(image, profile)
+
+            ck = _patch_skip_default_crashkernel(image, symbols)
+            self.assertEqual(ck["reclaimed_bytes"], 12 * 1024 * 1024, label)
+            unrd = _patch_unrd_regular_file(image, symbols)
+            self.assertEqual(unrd["before"], "1f184071", label)
+            self.assertEqual(unrd["after"], "1f204071", label)
+
+        if checked == 0:
+            self.skipTest("No local extracted stock artifacts present under work/")
 
     def test_local_extracted_builds_restore_zram_and_generate_parity_rc(self) -> None:
         from struct import unpack_from

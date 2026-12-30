@@ -81,7 +81,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
     forwarded = extract_forwarded_bootargs(stock_fdt)
     bootargs = " ".join([
-        f"rdinit=/init maxcpus=4 loglevel=8 initcall_debug g3_attempt={attempt}",
+        f"rdinit=/init maxcpus=4 kmemleak=off loglevel=8 initcall_debug g3_attempt={attempt}",
         "initcall_blacklist=kpanic_init,dji_minidump_init",
         "lsm=lockdown,yama,loadpin,safesetid,integrity,selinux enforcing=0",
         f"androidboot.selinux=permissive androidboot.init_rc=/{PROFILE_NAME}",
@@ -114,6 +114,10 @@ def _cmd_build(args: argparse.Namespace) -> int:
         splash=args.splash,
     )
     print(f"    Splash:        {initramfs_rep['splash_source']} ({initramfs_rep['splash_sha256'][:16]}...)")
+    if initramfs_rep["blackbox_config_sha256"]:
+        print(f"    Blackbox cfg:  patched spc_manager type=0 ({initramfs_rep['blackbox_config_sha256'][:16]}...)")
+    else:
+        print("    Blackbox cfg:  skipped (re-run `second-sight extract` to pull stock blackbox.json)")
     print(f"    Initramfs:     {initramfs_rep['rootfs_sha256']} ({initramfs_rep['rootfs_bytes']:,} bytes)")
 
     output.mkdir(parents=True)

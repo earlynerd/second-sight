@@ -22,4 +22,24 @@ media_alias=/dev/block/by-name/media
 # Android sees the media policy through this temporary file mount.
 /bin/sd-mount clone /g3-vold.fstab "$target/vendor/etc/fstab.e3t" || restart_stock SD_VOLD_FSTAB_FAILED
 children="/vendor/etc/fstab.e3t $children"
-report "SD_VOLD_MEDIA device=$media_device"
+
+# Wire SD-backed /dev/unrd aliases (cali_raw1, cali_raw2, factory_raw, env) to
+# regular files under /cali/unrd/ so dji_config_store and dji_glasses work
+# without internal eMMC. Existing cards get 1 MiB zero-filled files that the
+# kernel unrd driver initializes with valid UNR0 headers on first open.
+unrd_dir="$target/cali/unrd"
+[ ! -L "$unrd_dir" ] || restart_stock SD_UNRD_DIR_LINK
+"$bb" mkdir -p "$unrd_dir" || restart_stock SD_UNRD_DIR_FAILED
+"$bb" chmod 0700 "$unrd_dir" || restart_stock SD_UNRD_DIR_FAILED
+for unrd_name in cali_raw1 cali_raw2 factory_raw env; do
+    unrd_file="$unrd_dir/$unrd_name.img"
+    [ ! -L "$unrd_file" ] || restart_stock SD_UNRD_FILE_LINK
+    if [ ! -f "$unrd_file" ]; then
+        "$bb" dd if=/dev/zero of="$unrd_file" bs=65536 count=16 2>/dev/null || restart_stock SD_UNRD_INIT_FAILED
+        "$bb" chmod 0600 "$unrd_file" || restart_stock SD_UNRD_INIT_FAILED
+    fi
+    unrd_alias="/dev/block/by-name/$unrd_name"
+    [ ! -e "$unrd_alias" ] && [ ! -L "$unrd_alias" ] || restart_stock SD_UNRD_ALIAS_BUSY
+    "$bb" ln -s "/cali/unrd/$unrd_name.img" "$unrd_alias" || restart_stock SD_UNRD_ALIAS_FAILED
+done
+report "SD_VOLD_MEDIA device=$media_device unrd=sd_cali"

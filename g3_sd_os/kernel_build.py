@@ -112,6 +112,66 @@ def _patch_skip_first_timestamp(image: bytearray, symbols: SymbolMap) -> dict:
     return {"site": hex(site_va), "image_offset": hex(off)}
 
 
+def _patch_skip_default_crashkernel(image: bytearray, symbols: SymbolMap) -> dict:
+    """Skip DJI's hardcoded 12 MiB crashkernel fallback when crashkernel= is omitted."""
+    fn = "arm64_memblock_init"
+    fn_va = symbols.unique(fn).address
+    # Verify parse_crashkernel failure/zero checks + hardcoded 0xc00000 fallback
+    # and the existing skip branch at +0x2d0 targeting +0x378 (memblock_end_of_DRAM).
+    symbols.check_instructions(
+        image,
+        fn,
+        0x250,
+        "60000035"  # cbnz w0, +0x25c
+        "a04340f9"  # ldr x0, [x29, #0x80]
+        "000100b5"  # cbnz x0, +0x278
+        "40f0ffb0"  # adrp x0, ... (default crash_size printk)
+        "0218a0d2", # mov x2, #0xc00000
+    )
+    skip_target = fn_va + 0x378
+    symbols.check_instructions(
+        image,
+        fn,
+        0x2D0,
+        arm64_branch(fn_va + 0x2D0, skip_target).hex(),
+    )
+    site_va = fn_va + 0x25C
+    site_off = site_va - symbols.base
+    image[site_off:site_off + 4] = arm64_branch(site_va, skip_target)
+    return {
+        "function": fn,
+        "site": hex(site_va),
+        "target": hex(skip_target),
+        "reclaimed_bytes": 12 * 1024 * 1024,
+    }
+
+
+def _patch_unrd_regular_file(image: bytearray, symbols: SymbolMap) -> dict:
+    """Restrict /dev/unrd to regular files (S_IFREG) so SD-backed unrd works without block devices."""
+    fn = "unrd_context_init.isra.14"
+    # Verify: f_inode->i_mode & S_IFMT == S_IFBLK (0x6000) -> b.ne reject
+    symbols.check_instructions(
+        image,
+        fn,
+        0x500,
+        "601240f9"  # ldr x0, [x19, #0x20]   (file->f_inode)
+        "00004079"  # ldrh w0, [x0]          (inode->i_mode)
+        "000c1412"  # and w0, w0, #0xf000    (S_IFMT)
+        "1f184071"  # cmp w0, #6, lsl #12    (S_IFBLK)
+        "e1110054", # b.ne reject
+    )
+    off = symbols.offset(fn) + 0x50C
+    before = bytes(image[off:off + 4])
+    after = bytes.fromhex("1f204071")  # cmp w0, #8, lsl #12 (S_IFREG)
+    image[off:off + 4] = after
+    return {
+        "function": fn,
+        "image_offset": hex(off),
+        "before": before.hex(),
+        "after": after.hex(),
+    }
+
+
 def _patch_emmc_tuning_save_guard(image: bytearray, symbols: SymbolMap) -> dict:
     """Clear sdhci_dji_ops.save_tuning so eMMC boot0 is never written during probe."""
     off = symbols.offset("sdhci_dji_ops") + 0xC8
@@ -277,8 +337,19 @@ def _patch_sd_root_shutdown(image: bytearray, symbols: SymbolMap, zig: Path, roo
         ("do_emergency_remount_callback", 0x1C, "603640f9c00000b4617e40f9810000b4612a40f94100e836"),
         ("do_mount", 0x4F0, "e03243f9"),
         ("ext4_mark_recovery_complete.isra.57", 0x14, "01a042f9223440f9"),
+        ("unrd_flush.isra.24", 0xDC, "da0640f95f0740b1"),
     ):
         symbols.check_instructions(image, name, off, expected)
+    unrd_lock = symbols.unique("unrd_main_lock").address
+    unrd_procs = symbols.unique("procs").address
+    if unrd_procs != symbols.unique("dev_refcnt").address + 8:
+        raise ValueError("Unexpected unrd procs layout relative to dev_refcnt")
+    symbols.check_instructions(
+        image,
+        "unrd_open",
+        0x20,
+        arm64_branch(symbols.unique("unrd_open").address + 0x20, symbols.unique("_mutex_lock").address, link=True).hex(),
+    )
     _require_zero_pad(image, SD_SHUTDOWN_OFFSET, SD_SHUTDOWN_END, symbols, "sd_root_shutdown")
 
     code, labels = assemble_relocation_free(zig, ASM_DIR / "sd_root_shutdown.S", ".text.sd_root_shutdown")
@@ -286,7 +357,8 @@ def _patch_sd_root_shutdown(image: bytearray, symbols: SymbolMap, zig: Path, roo
         raise ValueError("Unexpected sd_root_shutdown layout")
 
     calls = (
-        "kern_path", "strcmp", "memcmp", "down_write", "ns_capable", "fs_context_for_reconfigure",
+        "kern_path", "strcmp", "memcmp", "_mutex_lock", "filp_close", "_mutex_unlock",
+        "down_write", "ns_capable", "fs_context_for_reconfigure",
         "parse_monolithic_mount_data", "reconfigure_super", "put_fs_context", "up_write", "printk", "path_put",
     )
     base_va = symbols.base + SD_SHUTDOWN_OFFSET
@@ -305,6 +377,12 @@ def _patch_sd_root_shutdown(image: bytearray, symbols: SymbolMap, zig: Path, roo
     if code[uuid_off:uuid_off + 16] != bytes(16):
         raise ValueError("Expected empty sd_root_uuid slot")
     code[uuid_off:uuid_off + 16] = root_uuid.bytes
+
+    for label, target in (("sd_unrd_lock", unrd_lock), ("sd_unrd_procs", unrd_procs)):
+        idx = labels[label]
+        if code[idx:idx + 8] != bytes(8):
+            raise ValueError(f"Expected empty {label} slot")
+        code[idx:idx + 8] = pack("<Q", target)
 
     subtree_off = labels["sd_root_subtree"]
     template_subtree = b".g3-android-BUILD\0"
@@ -527,6 +605,8 @@ def build_kernel_image(
     patches = {
         "entry_gic_mask": _patch_entry_gic_mask(image, symbols, zig),
         "skip_first_timestamp": _patch_skip_first_timestamp(image, symbols),
+        "skip_default_crashkernel": _patch_skip_default_crashkernel(image, symbols),
+        "unrd_regular_file": _patch_unrd_regular_file(image, symbols),
         "emmc_tuning_save_guard": _patch_emmc_tuning_save_guard(image, symbols),
         "panel_shutdown_guard": _patch_panel_shutdown_guard(image, symbols),
         "ramoops_panic": _patch_ramoops_panic(image, symbols, zig),

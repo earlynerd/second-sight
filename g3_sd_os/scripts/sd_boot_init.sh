@@ -43,9 +43,38 @@ try_write() {
 }
 
 # Stock platform_fs_config()/start_dji_system.sh scratch directories.
-for dir in "$R/data/remote_cache" "$R/data/dji/cfg" "$R/cache/recovery" "$R/blackbox/system/adb"; do
+for dir in "$R/data/remote_cache" "$R/data/dji/cfg" "$R/cache/recovery" "$R/blackbox/system/adb" "$R/blackbox/info"; do
     mkdir -p "$dir" 2>/dev/null || true
 done
+
+# Stock platform_service_early_config(): increment poweron_count and
+# persist.sys.boot_index so dji_blackbox rotates boot/flight indices cleanly.
+if [ "${G3_BOOT_INIT_SKIP_BOOT_INDEX:-0}" != 1 ]; then
+    poweron_path="$R/blackbox/info/poweron_count"
+    poweron=$(cat "$poweron_path" 2>/dev/null || true)
+    case "$poweron" in
+        ''|*[!0-9]*) poweron=0 ;;
+    esac
+    printf '%s\n' "$((poweron + 1))" > "$poweron_path" 2>/dev/null || true
+
+    boot_idx_path="$R/blackbox/info/boot_index"
+    boot_idx=$(cat "$boot_idx_path" 2>/dev/null || true)
+    case "$boot_idx" in
+        ''|*[!0-9]*)
+            if command -v getprop >/dev/null 2>&1; then
+                boot_idx=$(getprop persist.sys.boot_index 2>/dev/null || true)
+            fi
+            ;;
+    esac
+    case "$boot_idx" in
+        ''|*[!0-9]*) boot_idx=0 ;;
+    esac
+    next_boot_idx=$((boot_idx + 1))
+    printf '%s\n' "$next_boot_idx" > "$boot_idx_path" 2>/dev/null || true
+    if command -v setprop >/dev/null 2>&1; then
+        setprop persist.sys.boot_index "$next_boot_idx" 2>/dev/null || true
+    fi
+fi
 
 # Configure 150 MiB lz4 zram swap FIRST (before deferred initcalls) so swap
 # headroom is always enabled even if any deferred initcall is slow.
@@ -137,6 +166,15 @@ try_write "$R/proc/sys/kernel/sched_rt_pull_count" 0
 try_write "$R/proc/sys/kernel/sched_rt_push_count" 10
 try_write "$R/proc/sys/kernel/pull_trylock_enable" 1
 try_write "$R/sys/kernel/debug/memory_monitor_enable" 1
+
+# Stock product_debug_late_config(): pin fr_processor[0/1] threads to CPU 1.
+if command -v taskset >/dev/null 2>&1 && command -v pgrep >/dev/null 2>&1; then
+    for proc_pat in 'fr_processor\[0\]' 'fr_processor\[1\]'; do
+        for pid in $(pgrep "$proc_pat" 2>/dev/null || true); do
+            taskset -ap 2 "$pid" >/dev/null 2>&1 || true
+        done
+    done
+fi
 
 # Stock product_debug_late_config() caps sys_perf_monitor at 10% of one CPU.
 # Start this after sys_perf_log; the service is oneshot/asynchronous so the

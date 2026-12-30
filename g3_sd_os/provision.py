@@ -8,7 +8,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
-from .constants import STOCK_INIT_BIN_SHA256, STOCK_VENDOR_UUID, profile_for_release, render_profile_script
+from .constants import (
+    SD_UNRD_PARTITIONS,
+    STOCK_INIT_BIN_SHA256,
+    STOCK_VENDOR_UUID,
+    profile_for_release,
+    render_profile_script,
+)
 from .extract import adb_checked, adb_cmd, adb_shell_text, verify_stock_session
 from .zig_tools import compile_static_aarch64
 
@@ -292,6 +298,16 @@ def provision_sd_card(
             "for d in cali factory_data; do "
             "  if [ -z \"$(find \"$root/$d\" -mindepth 1 -maxdepth 1 -print)\" ]; then "
             "    cp -a --preserve=all \"/$d/.\" \"$root/$d/\"; "
+            "  fi; "
+            "done; "
+            # Clone stock /dev/block/by-name/{cali_raw1,cali_raw2,factory_raw,env} read-only
+            # into SD files under /cali/unrd/ so SD OS inherits real factory diopter/proximity
+            # calibration and dji_config_store has working SD-local unrd backing (never eMMC).
+            "mkdir -m 0700 -p \"$root/cali/unrd\"; "
+            f"for u in {' '.join(SD_UNRD_PARTITIONS)}; do "
+            "  if [ ! -f \"$root/cali/unrd/$u.img\" ] && [ -b \"/dev/block/by-name/$u\" ]; then "
+            "    cat \"/dev/block/by-name/$u\" > \"$root/cali/unrd/$u.img\"; "
+            "    chmod 0600 \"$root/cali/unrd/$u.img\"; "
             "  fi; "
             "done; "
             # Seed SD /data from stock /data on fresh cards (preserves user settings, skips tutorial,
