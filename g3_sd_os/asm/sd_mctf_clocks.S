@@ -68,7 +68,7 @@ call_find_mctf_node:
     mov w23, wzr
     add x24, sp, #bulk_data
 
-    // Build 35808 uses a static OF tree, so this node needs no refcount put.
+    // Supported retail builds use a static OF tree, so this node needs no refcount put.
 .Lget_clock:
     ldr w1, [x22, w23, uxtw #2]
     add x1, x22, w1, uxtw

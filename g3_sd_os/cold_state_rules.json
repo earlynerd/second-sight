@@ -3,7 +3,7 @@
     "5.4.123-rt59-g9f5c230d0af7-ab35808",
     "5.4.123-rt59-g4d0cc6697013-ab38460"
   ],
-  "rule_count": 1254,
+  "rule_count": 1255,
   "rules": [
     {
       "symbol": "vdso_spec",
@@ -5605,6 +5605,12 @@
       "field_offset": 112,
       "op": "zero",
       "size": 8
+    },
+    {
+      "symbol": "num_devices",
+      "field_offset": 0,
+      "op": "u32",
+      "value": 1
     },
     {
       "symbol": "tca9535_i2c_driver",

@@ -9,7 +9,7 @@ Clean-room SD card operating system builder for the **DJI Goggles 3** (retail fi
 > - **Use on your own hardware only, entirely at your own risk.** This software is provided **as-is, without warranty of any kind** (see [LICENSE](LICENSE)). Modifying your goggles may void your warranty or violate manufacturer terms of service.
 > - **Do not update past `01.00.1600` (build `38460`).** Newer DJI firmware releases are unsupported and may block ADB access; all commands fail-closed on any build other than `35808` (`01.00.1500`) or `38460` (`01.00.1600`).
 > - Second Sight does **not** bypass Secure Boot, firmware signing, flight-safety checks, NFZ restrictions, or RF regulatory limits.
-> - **Experimental status:** Bench-tested on **Windows** against retail builds `35808` (`01.00.1500`) and `38460` (`01.00.1600`). Linux passive USB probing is implemented (community testing welcome); macOS falls back to running Toolya directly. Always keep battery >= 25% and any aircraft powered off during setup and capture reboots.
+> - **Experimental status:** Bench-tested on **Windows** and **Linux** against retail builds `35808` (`01.00.1500`) and `38460` (`01.00.1600`), including live extraction, pre-free `.init` capture, full SD-card provisioning/boot, and `zram0` swap + `deferred_initcalls` runtime parity (see [Verification status](#verification-status)). macOS falls back to running Toolya directly. Always keep battery >= 25% and any aircraft powered off during setup and capture reboots.
 
 ## What this builds
 
@@ -35,6 +35,8 @@ pip install -e .
 ```
 
 ## Workflow
+
+> **Multiple goggles attached with colliding ADB serials?** Pass `--transport <transport_id>` (from `adb devices -l`) to any device-facing command (`extract`, `capture-init`, `detect-sd`, `format-sd`, `provision-sd`, `install-launcher`, `install-autoboot`, `uninstall-autoboot`). `capture-init` also matches post-reboot devices by product `e3t_zv902`.
 
 ### 0. (Optional) Start the ADB watcher in a separate terminal
 
@@ -63,6 +65,8 @@ second-sight capture-init --out work/extracted --toolya /path/to/toolya --zig /p
 ```
 
 This stages a self-cleaning hardlink pad in `/data/remote_cache` (delaying `free_initmem()` to ~27s), ensures `dji.system_service=1` is set in `/vendor/build.prop`, and temporarily installs a clean-room Zig-compiled one-shot capture helper (read-only on `/dev/mem`, zero kernel memory writes, SELinux stays Enforcing) via a verified passthrough `/vendor/lib64/gps.default.so` proxy (always backing up and verifying the factory library at `/vendor/lib64/gps.default.stock.so` first). On reboot, the helper dumps physical `0xEE0000..0xF6FFFF` (576 KiB) to `/blackbox/g3_initcap.bin`, wakes the USB gadget (`otg_state=1`), and the host pulls and SHA-256 verifies `.init.text`, deletes the temporary `/blackbox` files, and restores `/vendor` byte-exact (`ro`). It never modifies `/system`.
+
+On builds where a running vendor service holds a writable private mapping of a `/vendor` library (seen on 38460), `capture-init` briefly stops `dji_sys` while remounting `/vendor` read-only and restarts it during restore, so the final mount is verified read-only without a reboot.
 
 If interrupted mid-capture, restore all `/vendor` files byte-exact at any time with:
 
@@ -110,6 +114,12 @@ second-sight install-autoboot work/sd-os-bundle --zig /path/to/zig
 - **Remove completely at any time:** `second-sight uninstall-autoboot` (restores factory `/vendor/lib64/gps.default.so` byte-exact).
 
 *(Optional Natartos menu launcher instead of auto-boot: `second-sight install-launcher work/sd-os-bundle/natartos-launcher`, then select **Arm SD OS boot → Boot SD OS** in the Natartos More menu.)*
+
+## Verification status
+
+Validated live on G3 `e3t_zv902` builds `35808` (`01.00.1500`) and `38460` (`01.00.1600`) across Windows and Linux (proprietary stock inputs kept local, not committed):
+- **Stock extraction & `capture-init`:** 30,068,736-byte warm kernel, kallsyms, stock file pins, and one-shot 576 KiB pre-free `.init` capture verified; `/vendor` restored byte-exact (`ro`) with `dji_sys` stop/restart fallback when `/vendor` remount hits `EBUSY`.
+- **SD OS runtime parity (live-verified on `38460`):** `cold_state_rules.json` restores `zram.num_devices=1` so `zram0` is created natively at boot, `sd_boot_init.sh` brings up the stock 150 MiB lz4 swap (priority 100, swappiness 100), triggers `/proc/deferred_initcalls` (+576 KiB `free_initmem`), applies stock RT/debug sysctls, and caps `sys_perf_monitor` to 10% CPU in `/dev/cpuctl/sys_perf`. `sdsvc.x` ports stock VM watermarks (`extra_free_kbytes=61440`, `min_free_kbytes=12288`, `overcommit_memory=1`, `dirty_background_ratio=5`), ICC `/proc/driver/icc` handshake writes, and non-`oneshot` `dji_glasses`.
 
 ## Safety boundaries
 

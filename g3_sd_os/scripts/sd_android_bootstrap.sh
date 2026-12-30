@@ -88,7 +88,7 @@ for round in 1 2 3 4 5 6; do
 done
 [ -n "$device" ] || restart_stock G3ROOT_NOT_FOUND
 
-root=$card/.g3-android-35808
+root=$card/.g3-android-BUILD
 fstab=$root/vendor/etc/fstab.e3t
 early_mount_rc=$root/system/etc/mount/init.mount.rc
 "$bb" mount -t ext4 -o ro,noload,nodev "$device" "$card" || restart_stock G3ROOT_READ_ONLY_FAILED
@@ -120,9 +120,9 @@ mount_is / "$card" rw,nosuid,nodev || restart_stock G3ROOT_WRONG_DEVICE
 /bin/sd-mount readonly "$device" "$readonly" || restart_stock G3ROOT_READ_ONLY_VIEW_FAILED
 readonly_mounted=1
 mount_is / "$readonly" ro,nodev || restart_stock G3ROOT_WRONG_DEVICE
-/bin/sd-mount clone "$readonly/.g3-android-35808" "$target" || restart_stock SD_ROOT_BIND_FAILED
+/bin/sd-mount clone "$readonly/.g3-android-BUILD" "$target" || restart_stock SD_ROOT_BIND_FAILED
 root_mounted=1
-mount_is /.g3-android-35808 "$target" ro,nodev || restart_stock SD_ROOT_WRONG_DEVICE
+mount_is /.g3-android-BUILD "$target" ro,nodev || restart_stock SD_ROOT_WRONG_DEVICE
 
 while read -r from to type options fs_mgr; do
     case "$from" in ''|\#*) continue ;; esac
@@ -132,7 +132,7 @@ while read -r from to type options fs_mgr; do
     [ -d "$root$from" ] && [ ! -L "$root$from" ] || restart_stock SD_MOUNTPOINT_INVALID
     /bin/sd-mount clone "$root$from" "$target$to" || restart_stock SD_WRITABLE_BIND_FAILED
     children="$to $children"
-    mount_is "/.g3-android-35808$from" "$target$to" rw,nosuid,nodev || restart_stock SD_WRITABLE_WRONG_DEVICE
+    mount_is "/.g3-android-BUILD$from" "$target$to" rw,nosuid,nodev || restart_stock SD_WRITABLE_WRONG_DEVICE
 done < "$fstab"
 [ "$children" = '/blackbox /cache /data ' ] || restart_stock SD_FSTAB_MOUNTS_MISSING
 require_emmc_absent

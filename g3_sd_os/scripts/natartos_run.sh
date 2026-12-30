@@ -5,10 +5,8 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 cd /vendor/natartos/sd-boot || fail 'The installed SD boot bundle is missing.'
 stock_build=$(getprop ro.build.version.incremental)
-case "$stock_build:$(uname -r)" in
-    35808:5.4.123-rt59-g9f5c230d0af7-ab35808|38460:5.4.123-rt59-g4d0cc6697013-ab38460) ;;
-    *) fail "Expected stock retail build 35808 or 38460, got ${stock_build:-unknown} / $(uname -r)." ;;
-esac
+[ "$stock_build" = '@EXPECTED_BUILD@' ] || fail "Expected stock retail build @EXPECTED_BUILD@, got ${stock_build:-unknown}."
+[ "$(uname -r)" = '@EXPECTED_RELEASE@' ] || fail "Expected stock kernel @EXPECTED_RELEASE@, got $(uname -r)."
 [ -z "$(getprop ro.boot.init_rc)" ] || fail 'Start the launcher from stock.'
 [ "$(cat /sys/kernel/kexec_loaded)" = 0 ] || fail 'The normal kexec slot is busy.'
 boot_id=$(cat /proc/sys/kernel/random/boot_id) || fail 'Could not read the stock boot ID.'

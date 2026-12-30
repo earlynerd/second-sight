@@ -1,4 +1,4 @@
-"""Single-pass clean-room kernel reconstructor for Goggles 3 build 35808.
+"""Single-pass clean-room kernel reconstructor for Goggles 3 retail builds 35808/38460.
 
 Takes the user's own warm /dev/mem kernel dump and pre-free 576 KiB .init
 capture, splices them together, applies declarative Linux cold-state resets,
@@ -233,8 +233,11 @@ def _patch_camera_guard(image: bytearray, symbols: SymbolMap, zig: Path) -> dict
     release_call = power + 0x6C
     release = symbols.unique("vtx_core_online_put").address
     mc, = [s for s in symbols.by_name["mc"] if s.kind.lower() == "b"]
-    if mc.address != 0xFFFFFFC01185AD68:
-        raise ValueError("Unexpected build 35808 MCTF context symbol address")
+    if mc.address != symbols.profile.mctf_context_address:
+        raise ValueError(
+            f"Unexpected build {symbols.profile.build_incremental} MCTF context symbol "
+            f"address {mc.address:#x} (expected {symbols.profile.mctf_context_address:#x})"
+        )
 
     symbols.check_instructions(image, "mctf2_wrap_hw_init", 0xC, "f38800b061b646f9")
     symbols.check_instructions(image, "vtx_core_online_get", 0x18, "930100b4")
@@ -304,9 +307,9 @@ def _patch_sd_root_shutdown(image: bytearray, symbols: SymbolMap, zig: Path, roo
     code[uuid_off:uuid_off + 16] = root_uuid.bytes
 
     subtree_off = labels["sd_root_subtree"]
-    default_subtree = b".g3-android-35808\0"
+    template_subtree = b".g3-android-BUILD\0"
     target_subtree = symbols.profile.subtree_name.encode("ascii") + b"\0"
-    if len(target_subtree) != len(default_subtree) or bytes(code[subtree_off:subtree_off + len(default_subtree)]) != default_subtree:
+    if len(target_subtree) != len(template_subtree) or bytes(code[subtree_off:subtree_off + len(template_subtree)]) != template_subtree:
         raise ValueError("Unexpected sd_root_subtree slot in sd_root_shutdown.S")
     code[subtree_off:subtree_off + len(target_subtree)] = target_subtree
 

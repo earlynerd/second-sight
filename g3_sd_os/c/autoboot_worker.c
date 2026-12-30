@@ -1,8 +1,8 @@
 /* MIT License — Clean-room Stage-2 card-present SD OS auto-boot worker
- * with Back-button cancel for DJI Goggles 3 (retail build 35808).
+ * with Back-button cancel for DJI Goggles 3 (supported retail builds).
  *
  * Policy:
- *   - Runs on stock build 35808 only (exits immediately if already on SD OS).
+ *   - Runs on the profile-selected stock build only (exits immediately if already on SD OS).
  *   - Stays 100% stock Enforcing if:
  *       * /data/.g3_sd_boot_disabled exists (kill-switch)
  *       * Back button (KEY_BACK = 0x9e on /dev/input/event0 gpio_keys) is
@@ -29,6 +29,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define BASE_DIR "/vendor/g3_sd_boot"
@@ -40,7 +41,7 @@
 #define EVENT0_PATH "/dev/input/event0"
 #define SD_HOST_PATH "/sys/bus/platform/devices/f9304000.dwsd0/mmc_host"
 #ifndef EXPECTED_RELEASE
-#define EXPECTED_RELEASE "5.4.123-rt59-g9f5c230d0af7-ab35808"
+#error "EXPECTED_RELEASE must be defined by the profile-aware installer"
 #endif
 
 #ifndef KEY_BACK
@@ -415,17 +416,49 @@ int main(void)
     close(evfd);
 
     log_line("G3_AUTOBOOT launching /vendor/g3_sd_boot/autoboot.sh");
-    int logfd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (logfd >= 0) {
-        dup2(logfd, 1);
-        dup2(logfd, 2);
-        close(logfd);
+    /* Fork and wait instead of exec: on a successful kexec the kernel takes
+     * over and this parent never returns, but on every failure (preflight,
+     * service restore, kexec error) the parent restores SELinux Enforcing.
+     * The old direct execve left stock permissive after a failed handoff. */
+    pid_t pid = fork();
+    if (pid < 0) {
+        log_line("G3_AUTOBOOT fail: fork autoboot.sh failed; restoring Enforcing");
+        restore_selinux_enforcing();
+        return 1;
+    }
+    if (pid == 0) {
+        int logfd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (logfd >= 0) {
+            dup2(logfd, 1);
+            dup2(logfd, 2);
+            close(logfd);
+        }
+        char *argv[] = { "/system/bin/sh", SCRIPT_PATH, NULL };
+        char *envp[] = { "PATH=/system/bin:/system/xbin:/sbin", NULL };
+        execve("/system/bin/sh", argv, envp);
+        _exit(127);
     }
 
-    char *argv[] = { "/system/bin/sh", SCRIPT_PATH, NULL };
-    char *envp[] = { "PATH=/system/bin:/system/xbin:/sbin", NULL };
-    execve("/system/bin/sh", argv, envp);
-    log_line("G3_AUTOBOOT fail: execve /system/bin/sh failed");
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            status = -1;
+            break;
+        }
+    }
+    char msg[160];
+    if (status >= 0 && WIFEXITED(status)) {
+        snprintf(msg, sizeof(msg),
+                 "G3_AUTOBOOT autoboot.sh exited status=%d; staying on stock and restoring Enforcing",
+                 WEXITSTATUS(status));
+    } else if (status >= 0 && WIFSIGNALED(status)) {
+        snprintf(msg, sizeof(msg),
+                 "G3_AUTOBOOT autoboot.sh killed by signal=%d; staying on stock and restoring Enforcing",
+                 WTERMSIG(status));
+    } else {
+        snprintf(msg, sizeof(msg), "G3_AUTOBOOT waitpid failed; staying on stock and restoring Enforcing");
+    }
+    log_line(msg);
     restore_selinux_enforcing();
-    return 1;
+    return 0;
 }

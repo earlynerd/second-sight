@@ -1,4 +1,4 @@
-/* Preserve build 35808 xattrs that the stock cp drops. */
+/* Preserve stock xattrs that the stock cp drops. */
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>

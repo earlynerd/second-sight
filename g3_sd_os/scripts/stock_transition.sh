@@ -19,11 +19,8 @@ esac
 
 [ "$(id -u)" = 0 ] || fail 'Run from the existing root ADB session.'
 stock_build=$(getprop ro.build.version.incremental)
-case "$stock_build" in
-    35808) expected_mic_sha256=628d5f0b2ac7ce2d385710e416388b992073c90b92a7b63525c78714c356d2e2 ;;
-    38460) expected_mic_sha256=7eee4cbe08739908418ac6c72553ad393c37764e558d8bf2435665b14dbce7ec ;;
-    *) fail "Expected retail build 35808 or 38460, got ${stock_build:-unknown}." ;;
-esac
+[ "$stock_build" = '@EXPECTED_BUILD@' ] || fail "Expected retail build @EXPECTED_BUILD@, got ${stock_build:-unknown}."
+expected_mic_sha256=@EXPECTED_MIC_SHA256@
 
 # The external card's mmcblk number can change. Match devices by the SD
 # controller and mounts by major:minor, including mounts made via aliases.
@@ -397,6 +394,14 @@ prepare_sdr_uart() {
     sdr_uart_is_idle && return 0
     has_init_actions /init.rc dji.sdrs_agent_service dji_sdrs_agent ||
         fail 'Could not confirm the stock SDR agent lifecycle actions.'
+    # Camera/mic teardown can briefly race the SDR UART state; wait a short
+    # bounded window instead of aborting the handoff on the first sample.
+    for tick in 1 2 3 4 5 6 7 8; do
+        sdr_uart_is_idle && return 0
+        sdr_uart_is_running && break
+        [ "$tick" = 8 ] && break
+        sleep 1
+    done
     sdr_uart_is_running || fail 'Expected an active stock SDR UART DMA receiver.'
 
     restore_sdr_uart=1

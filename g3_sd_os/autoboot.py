@@ -30,6 +30,7 @@ from .constants import (
     KEXEC_MEM_MIN,
     STOCK_GPS_HAL_SHA256,
     profile_for_release,
+    render_profile_script,
 )
 from .extract import adb_checked, adb_cmd, adb_shell_text, verify_stock_session
 from .fdt import parse_fdt
@@ -73,6 +74,7 @@ def install_autoboot(
     backup_dir: Path | None = None,
     adb: str = "adb",
     serial: str | None = None,
+    transport: str | int | None = None,
 ) -> None:
     """Install standalone card-present SD OS auto-boot (with Back-button cancel) onto /vendor."""
     manifest = json.loads((bundle_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -114,7 +116,7 @@ def install_autoboot(
     payloads["root_uuid"] = (root_uuid + "\n").encode("ascii")
     payloads["selinux_phys"] = (selinux_phys + "\n").encode("ascii")
 
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     session = verify_stock_session(base, require_permissive=True)
     if session["profile"] != profile:
         raise RuntimeError(
@@ -179,7 +181,7 @@ def install_autoboot(
 
         for src_name, dst_name in (("autoboot.sh", "autoboot.sh"), ("stock_transition.sh", "stock_transition.sh")):
             local_s = work / dst_name
-            local_s.write_bytes((SCRIPTS_DIR / src_name).read_bytes().replace(b"\r\n", b"\n"))
+            local_s.write_bytes(render_profile_script(src_name, profile))
             adb_checked(base, "push", str(local_s), f"/dev/g3-autoboot-stage/{dst_name}", timeout=20)
 
         adb_checked(base, "push", str(worker_path), "/dev/g3-autoboot-stage/autoboot", timeout=30)
@@ -262,9 +264,10 @@ def uninstall_autoboot(
     restore_hook: Path | None = None,
     adb: str = "adb",
     serial: str | None = None,
+    transport: str | int | None = None,
 ) -> None:
     """Remove /vendor/g3_sd_boot and restore factory /vendor/lib64/gps.default.so (or a saved hook)."""
-    base = adb_cmd(adb, serial)
+    base = adb_cmd(adb, serial, transport)
     verify_stock_session(base, require_permissive=True)
 
     cur_stock_sha = _remote_sha256(base, GPS_STOCK)

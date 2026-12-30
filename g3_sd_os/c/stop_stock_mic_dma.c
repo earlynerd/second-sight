@@ -1,4 +1,4 @@
-/* Stop the stock build 35808 wireless microphone SPI transfer. */
+/* Stop the stock wireless microphone SPI transfer (verified across supported builds). */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>
@@ -10,7 +10,7 @@
 int main(void)
 {
     static const char device[] = "/dev/slave_nrf52810_rx";
-    /* The build 35808 ioctl dispatch calls read_msg_stop and hw_disable. */
+    /* The stock ioctl dispatch calls read_msg_stop and hw_disable. */
     const unsigned long stop_spi = _IO('A', 0x10);
     struct stat info;
     int fd = open(device, O_RDWR | O_CLOEXEC | O_NOFOLLOW);

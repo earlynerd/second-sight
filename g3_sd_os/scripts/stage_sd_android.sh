@@ -1,5 +1,6 @@
 #!/system/bin/sh
-# Stage /.g3-android-35808 on the user's G3ROOT ext4 partition from running build 35808 stock mounts.
+# Stage the profile-specific /.g3-android-<build> subtree on the user's G3ROOT ext4 partition
+# from running stock mounts (rendered per build by the profile-aware provisioner).
 # Usage: sh stage_sd_android.sh <root_uuid> <fixture_id> [resume_stage_name]
 set -eu
 set -o pipefail
@@ -12,11 +13,9 @@ fixture_id=$2
 resume=${3-}
 init_sha256=34ef4e4241b054e1f083e32265d7a5a4ec32c8aeed9297dc692c5bac883013bb
 stock_build=$(getprop ro.build.version.incremental)
-case "$stock_build" in
-    35808|38460) ;;
-    *) printf 'SD staging failed: unexpected stock build %s\n' "${stock_build:-unknown}" >&2; exit 1 ;;
-esac
-install=.g3-android-$stock_build
+[ "$stock_build" = '@EXPECTED_BUILD@' ] ||
+    { printf 'SD staging failed: unexpected stock build %s\n' "${stock_build:-unknown}" >&2; exit 1; }
+install=.g3-android-@EXPECTED_BUILD@
 ram=/dev/g3-android-stage
 copy_xattrs=/dev/g3-android-xattrs/copy
 card=$ram/card
@@ -117,7 +116,7 @@ verify_root_layout() {
 }
 
 [ "$(id -u)" = 0 ] || fail 'requires existing root ADB'
-case "$stock_build" in 35808|38460) ;; *) fail 'unexpected stock build' ;; esac
+[ "$stock_build" = '@EXPECTED_BUILD@' ] || fail 'unexpected stock build'
 grep -q '^devtmpfs /dev devtmpfs ' /proc/mounts || fail 'expected RAM-backed staging under /dev'
 [ -x "$copy_xattrs" ] || fail 'missing staged xattr helper'
 check_stock_mount /system
